@@ -52,14 +52,6 @@ CREATE TABLE IF NOT EXISTS groups (
 
 ALTER TABLE groups ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "Groups are viewable by members" ON groups
-  FOR SELECT USING (
-    NOT is_private OR
-    id IN (SELECT group_id FROM group_members WHERE user_id = auth.uid())
-  );
-
-CREATE POLICY "Authenticated users can create groups" ON groups
-  FOR INSERT WITH CHECK (auth.uid() = created_by);
 
 -- 3. Group Members table
 CREATE TABLE IF NOT EXISTS group_members (
@@ -71,6 +63,17 @@ CREATE TABLE IF NOT EXISTS group_members (
 
 ALTER TABLE group_members ENABLE ROW LEVEL SECURITY;
 
+-- Group queries policies (moved here because they depend on group_members)
+CREATE POLICY "Groups are viewable by members" ON groups
+  FOR SELECT USING (
+    NOT is_private OR
+    id IN (SELECT group_id FROM group_members WHERE user_id = auth.uid())
+  );
+
+CREATE POLICY "Authenticated users can create groups" ON groups
+  FOR INSERT WITH CHECK (auth.uid() = created_by);
+
+-- Group members policies
 CREATE POLICY "Members can view group members" ON group_members
   FOR SELECT USING (
     group_id IN (SELECT group_id FROM group_members WHERE user_id = auth.uid())

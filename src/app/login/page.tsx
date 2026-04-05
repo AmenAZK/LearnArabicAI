@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import Link from 'next/link';
@@ -13,16 +13,26 @@ export default function LoginPage() {
   const { login } = useAuth();
   const router = useRouter();
 
+  // Reset loading state on mount if the router bounced them back
+  useEffect(() => {
+    setLoading(false);
+  }, []);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setLoading(true);
-    const result = await login(email, password);
-    if (result.error) {
-      setError(result.error);
+    try {
+      const result = await login(email, password);
+      if (result?.error) {
+        setError(result.error);
+        setLoading(false);
+      } else {
+        router.push('/dashboard');
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Une erreur de connexion est survenue. Vérifiez votre réseau.');
       setLoading(false);
-    } else {
-      router.push('/dashboard');
     }
   };
 

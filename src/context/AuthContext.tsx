@@ -45,8 +45,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             .eq('id', session.user.id)
             .single();
             
-          if (error) console.error("Error fetching profile:", error);
-          setUser(data);
+          if (error && error.code === 'PGRST116') {
+             const fallbackProfile = {
+               id: session.user.id,
+               name: session.user.user_metadata?.name || session.user.email?.split('@')[0] || 'Utilisateur',
+               email: session.user.email,
+             };
+             await supabase.from('profiles').insert(fallbackProfile);
+             setUser(fallbackProfile as any);
+          } else {
+             setUser(data);
+          }
         }
       } catch (err) {
         console.error("Session check failed:", err);
@@ -72,8 +81,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             .select('*')
             .eq('id', session.user.id)
             .single();
-          if (error) console.error("Error fetching newly signed in profile:", error);
-          setUser(data);
+            
+          if (error && error.code === 'PGRST116') {
+             // Missing profile row (PGRST116 means no rows returned) - create it manually as fallback
+             const fallbackProfile = {
+               id: session.user.id,
+               name: session.user.user_metadata?.name || session.user.email?.split('@')[0] || 'Utilisateur',
+               email: session.user.email,
+             };
+             await supabase.from('profiles').insert(fallbackProfile);
+             setUser(fallbackProfile as any);
+          } else {
+             setUser(data);
+          }
         } else {
           setUser(null);
         }
@@ -101,14 +121,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return {};
     }
 
-    setLoading(true);
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) {
+    try {
+      setLoading(true);
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) {
+        setLoading(false);
+        return { error: error.message };
+      }
+      return {};
+    } catch (err: any) {
       setLoading(false);
-      return { error: error.message };
+      return { error: err?.message || 'Erreur réseau' };
     }
-    // Don't set loading to false here, let onAuthStateChange handle it
-    return {};
   };
 
   const register = async (email: string, password: string, name: string): Promise<{ error?: string; needsVerification?: boolean }> => {
