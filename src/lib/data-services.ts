@@ -1,4 +1,5 @@
-import { supabase } from './supabase';
+import { supabase as supabaseClient } from './supabase';
+export const supabase = supabaseClient;
 import { Group, Word, Profile } from './types';
 
 // ==========================================
@@ -119,16 +120,18 @@ export async function addWords(words: { arabicWord: string, meaning: string, aya
       word_id: word.id,
       next_review_at: new Date().toISOString() // Ready for quiz immediately
     }));
-    await supabase.from('student_word_stats').insert(statsInserts).catch(e => console.error(e));
+    await supabase.from('student_word_stats').insert(statsInserts);
   }
   
   // If this was added to a group, update the group's streak
   if (groupId) {
     const today = new Date().toISOString().split('T')[0];
-    await supabase.rpc('increment_streak_if_needed', { target_group_id: groupId, today_date: today }).catch(() => {
+    try {
+      await supabase.rpc('increment_streak_if_needed', { target_group_id: groupId, today_date: today });
+    } catch {
         // Fallback if rpc isn't defined yet: just update last_upload_date
-        supabase.from('groups').update({ last_upload_date: today }).eq('id', groupId).select().then();
-    });
+        await supabase.from('groups').update({ last_upload_date: today }).eq('id', groupId);
+    }
   }
   
   return data;
