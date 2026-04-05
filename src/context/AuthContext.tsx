@@ -34,34 +34,54 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     const checkSession = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.user) {
-        const { data } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', session.user.id)
-          .single();
-        setUser(data);
+      try {
+        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        
+        if (session?.user) {
+          const { data, error } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', session.user.id)
+            .single();
+            
+          if (error) console.error("Error fetching profile:", error);
+          setUser(data);
+        }
+      } catch (err) {
+        console.error("Session check failed:", err);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     };
 
     checkSession();
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (event === 'PASSWORD_RECOVERY') {
-        // User clicked the reset password link — handled by /reset-password page
         return;
       }
-      if (session?.user) {
-        const { data } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', session.user.id)
-          .single();
-        setUser(data);
-      } else {
+      if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+        setLoading(true); // Prevent layout from kicking us out while we fetch
+      }
+      
+      try {
+        if (session?.user) {
+          const { data, error } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', session.user.id)
+            .single();
+          if (error) console.error("Error fetching newly signed in profile:", error);
+          setUser(data);
+        } else {
+          setUser(null);
+        }
+      } catch (err) {
+        console.error("Auth state change error:", err);
         setUser(null);
+      } finally {
+        setLoading(false);
       }
     });
 
@@ -81,8 +101,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return {};
     }
 
+    setLoading(true);
     const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) return { error: error.message };
+    if (error) {
+      setLoading(false);
+      return { error: error.message };
+    }
+    // Don't set loading to false here, let onAuthStateChange handle it
     return {};
   };
 
