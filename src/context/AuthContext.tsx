@@ -58,7 +58,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
       } catch (err) {
-        console.error("Session check failed:", err);
+        console.error("Session check failed (destroying stale token):", err);
+        await supabase.auth.signOut().catch(() => {}); // Force clear stale cookies
+        setUser(null);
       } finally {
         setLoading(false);
       }
@@ -98,7 +100,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setUser(null);
         }
       } catch (err) {
-        console.error("Auth state change error:", err);
+        console.error("Auth state change error (destroying stale token):", err);
+        await supabase.auth.signOut().catch(() => {});
         setUser(null);
       } finally {
         setLoading(false);

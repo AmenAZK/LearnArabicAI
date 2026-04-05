@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS groups (
   is_private BOOLEAN DEFAULT false,
   invite_code TEXT UNIQUE DEFAULT substr(md5(random()::text), 1, 8),
   created_by UUID REFERENCES profiles(id),
+  
+  -- The Daily Ritual specific columns
+  active_contributor_id UUID REFERENCES profiles(id),
+  streak_count INT DEFAULT 0,
+  last_upload_date DATE,
+  
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -90,24 +96,60 @@ CREATE TABLE IF NOT EXISTS words (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   arabic_word TEXT NOT NULL,
   meaning TEXT NOT NULL,
+  
+  -- Enrichment (The Quranic Touch)
+  ayah_context TEXT,
+  root_word TEXT,
+  
   user_id UUID REFERENCES profiles(id) ON DELETE CASCADE,
-  group_id UUID REFERENCES groups(id) ON DELETE CASCADE,
+  group_id UUID REFERENCES groups(id) ON DELETE CASCADE, -- If NULL, this is a "Solo Sanctum" word
+  
   date_added DATE DEFAULT CURRENT_DATE,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-ALTER TABLE words ENABLE ROW LEVEL SECURITY;
+-- 5. Student Revision Stats (For Quizzes & Spaced Repetition)
+CREATE TABLE IF NOT EXISTS student_word_stats (
+  user_id UUID REFERENCES profiles(id) ON DELETE CASCADE,
+  word_id UUID REFERENCES words(id) ON DELETE CASCADE,
+  correct_count INT DEFAULT 0,
+  incorrect_count INT DEFAULT 0,
+  last_reviewed_at TIMESTAMPTZ,
+  next_review_at TIMESTAMPTZ,
+  PRIMARY KEY (user_id, word_id)
+);
 
-CREATE POLICY "Words are viewable by group members" ON words
+ALTER TABLE words ENABLE ROW LEVEL SECURITY;
+ALTER TABLE student_word_stats ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Words are viewable by group members or owner" ON words
   FOR SELECT USING (
+    (group_id IS NULL AND auth.uid() = user_id) OR
     group_id IN (SELECT group_id FROM group_members WHERE user_id = auth.uid())
   );
 
-CREATE POLICY "Users can add words to their groups" ON words
+CREATE POLICY "Users can add words" ON words
   FOR INSERT WITH CHECK (
     auth.uid() = user_id AND
-    group_id IN (SELECT group_id FROM group_members WHERE user_id = auth.uid())
+    (group_id IS NULL OR group_id IN (SELECT group_id FROM group_members WHERE user_id = auth.uid()))
   );
+
+-- Student Stats policies
+CREATE POLICY "Users can view their own stats" ON student_word_stats
+  FOR SELECT USING (auth.uid() = user_id);
+
+CREATE POLICY "Users can update their own stats" ON student_word_stats
+  FOR ALL USING (auth.uid() = user_id);
+
+-- 6. Schema Upgrade Script (Run safely on existing tables)
+ALTER TABLE groups 
+  ADD COLUMN IF NOT EXISTS active_contributor_id UUID REFERENCES profiles(id),
+  ADD COLUMN IF NOT EXISTS streak_count INT DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS last_upload_date DATE;
+
+ALTER TABLE words 
+  ADD COLUMN IF NOT EXISTS ayah_context TEXT,
+  ADD COLUMN IF NOT EXISTS root_word TEXT;
 
 -- No word limit enforced - users can add as many words as they want
 
