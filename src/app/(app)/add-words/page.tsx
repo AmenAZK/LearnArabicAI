@@ -1,45 +1,69 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { MOCK_WORDS, groupWordsByDate, formatDateFr } from '@/lib/mock-data';
+import { addWords, getUserGroups, supabase } from '@/lib/data-services';
+import { Group } from '@/lib/types';
+import { useSearchParams } from 'next/navigation';
 
 type WordEntry = {
   arabic: string;
   meaning: string;
+  ayah: string;
+  root: string;
 };
 
 export default function AddWordsPage() {
   const { user } = useAuth();
-  const today = new Date().toISOString().split('T')[0];
-  const todayUserWords = MOCK_WORDS.filter(w => w.user_id === user?.id && w.date_added === today);
+  const searchParams = useSearchParams();
+  const isSoloModeUrl = searchParams.get('solo') === 'true';
 
   const [words, setWords] = useState<WordEntry[]>([
-    { arabic: '', meaning: '' },
+    { arabic: '', meaning: '', ayah: '', root: '' },
   ]);
-  const [submitted, setSubmitted] = useState(false);
-  const [showError, setShowError] = useState(false);
+  const [destination, setDestination] = useState<'group' | 'solo'>(isSoloModeUrl ? 'solo' : 'group');
+  const [userGroups, setUserGroups] = useState<Group[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>('');
+  
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showError, setShowError] = useState('');
   const [showSuccess, setShowSuccess] = useState(false);
+
+  // Stats for the sidebar
+  const [soloCount, setSoloCount] = useState(0);
+
+  useEffect(() => {
+    if (user) {
+      loadContext();
+    }
+  }, [user]);
+
+  async function loadContext() {
+    // Load groups
+    const groups = await getUserGroups(user!.id);
+    setUserGroups(groups);
+    if (groups.length > 0) {
+       setSelectedGroupId(groups[0].id);
+    } else {
+       setDestination('solo');
+    }
+
+    // Load simple stats (how many solo words?)
+    const { count } = await supabase.from('words').select('*', { count: 'exact', head: true }).eq('user_id', user!.id).is('group_id', null);
+    setSoloCount(count || 0);
+  }
 
   const filledCount = words.filter(w => w.arabic.trim() && w.meaning.trim()).length;
 
-  // All words this user has ever added (for the history section)
-  const myPastWords = useMemo(() => {
-    const all = MOCK_WORDS.filter(w => w.user_id === user?.id);
-    return groupWordsByDate(all);
-  }, [user?.id]);
-  const sortedMyDates = Object.keys(myPastWords).sort().reverse();
-  const totalMyWords = Object.values(myPastWords).flat().length;
-
-  const updateWord = (index: number, field: 'arabic' | 'meaning', value: string) => {
+  const updateWord = (index: number, field: keyof WordEntry, value: string) => {
     const updated = [...words];
     updated[index] = { ...updated[index], [field]: value };
     setWords(updated);
-    setShowError(false);
+    setShowError('');
   };
 
   const addRow = () => {
-    setWords(prev => [...prev, { arabic: '', meaning: '' }]);
+    setWords(prev => [...prev, { arabic: '', meaning: '', ayah: '', root: '' }]);
   };
 
   const removeRow = (index: number) => {
@@ -47,229 +71,250 @@ export default function AddWordsPage() {
     setWords(prev => prev.filter((_, i) => i !== index));
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (filledCount === 0) {
-      setShowError(true);
+      setShowError("Veuillez remplir au moins un mot (Arabe et Sens requis).");
       return;
     }
-    setSubmitted(true);
-    setShowSuccess(true);
-    setTimeout(() => setShowSuccess(false), 3000);
+    
+    if (destination === 'group' && !selectedGroupId) {
+       setShowError("Veuillez sélectionner un groupe ou choisir le mode Solo.");
+       return;
+    }
+
+    setIsSubmitting(true);
+    setShowError('');
+    
+    try {
+      const validWords = words.filter(w => w.arabic.trim() && w.meaning.trim());
+      const formattedInputs = validWords.map(w => ({
+         arabicWord: w.arabic,
+         meaning: w.meaning,
+         ayah: w.ayah.trim() || undefined,
+         root: w.root.trim() || undefined
+      }));
+      
+      const targetGroup = destination === 'group' ? selectedGroupId : null;
+      await addWords(formattedInputs, targetGroup, user!.id);
+      
+      setShowSuccess(true);
+      setWords([{ arabic: '', meaning: '', ayah: '', root: '' }]); // Reset
+      loadContext(); // Refresh stats
+      setTimeout(() => setShowSuccess(false), 4000);
+    } catch (err: any) {
+      setShowError(err.message || 'Erreur lors de la sauvegarde.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
-    <div className="animate-fade-in max-w-4xl mx-auto">
+    <div className="animate-fade-in pb-20">
       {/* Header */}
-      <header className="mb-16">
-        <h1 className="font-headline text-5xl font-extrabold text-on-surface tracking-tighter mb-4">
-          Enrichissez votre vocabulaire.
-        </h1>
-        <p className="text-on-surface-variant text-lg max-w-lg leading-relaxed">
-          Ajoutez de nouveaux mots à votre lexique. Concentrez-vous sur les nuances de chaque terme.
-        </p>
-      </header>
-
-      {/* Progress */}
       <div className="mb-12">
-        <div className="flex justify-between items-end mb-4">
-          <span className="text-secondary font-semibold text-sm uppercase tracking-widest">Progression</span>
-          <span className="font-headline text-2xl font-bold text-on-surface">
-            {filledCount}/{words.length} <span className="text-on-surface-variant font-medium text-lg">mots remplis</span>
-          </span>
-        </div>
-        <div className="h-3 w-full bg-surface-container-high rounded-full overflow-hidden">
-          <div
-            className="h-full bg-primary rounded-full transition-all duration-500"
-            style={{ width: `${words.length > 0 ? (filledCount / words.length) * 100 : 0}%` }}
-          />
-        </div>
+        <h1 className="font-headline font-extrabold text-5xl text-on-surface tracking-tighter mb-4">
+          Enrichir le Lexique
+        </h1>
+        <p className="text-on-surface-variant max-w-2xl text-lg">
+          Saisissez de nouveaux mots pour alimenter votre Sanctuaire ou le hub de votre groupe.
+        </p>
       </div>
 
-      {submitted ? (
-        <div className="bg-surface-container-lowest p-12 rounded-3xl text-center space-y-6">
-          <span className="material-symbols-outlined text-6xl text-primary filled block">check_circle</span>
-          <h2 className="font-headline text-3xl font-bold text-on-surface">
-            Mots ajoutés avec succès !
-          </h2>
-          <p className="text-on-surface-variant text-lg">
-            Vos mots ont été ajoutés au lexique du groupe !
-          </p>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-8">
-            {(todayUserWords.length > 0 ? todayUserWords : words.map((w, i) => ({
-              id: `new-${i}`,
-              arabic_word: w.arabic,
-              meaning: w.meaning,
-            }))).map((w) => (
-              <div key={w.id} className="bg-surface-container-low p-6 rounded-2xl">
-                <p className="text-2xl font-bold text-primary mb-2" dir="rtl">{w.arabic_word}</p>
-                <p className="text-on-surface font-medium">{w.meaning}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <>
-          {/* Word Entry Forms */}
-          <section className="space-y-6">
-            {words.map((word, index) => {
-              const isFilled = word.arabic.trim() && word.meaning.trim();
-              return (
-                <div
-                  key={index}
-                  className={`p-8 rounded-xl transition-all ${
-                    isFilled
-                      ? 'bg-surface-container-lowest shadow-sm'
-                      : 'bg-surface-container-low'
-                  }`}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+        
+        {/* Main Editor */}
+        <div className="lg:col-span-8 space-y-6">
+          
+          {/* Destination Toggle */}
+          <div className="bg-surface-container-lowest p-6 rounded-2xl border border-outline-variant/30 flex flex-col md:flex-row gap-6 items-start md:items-center justify-between">
+             <div>
+                <h3 className="font-bold text-on-surface mb-1">Destination</h3>
+                <p className="text-sm text-on-surface-variant">Où souhaitez-vous sauvegarder ces mots ?</p>
+             </div>
+             
+             <div className="flex bg-surface-container-high rounded-lg p-1 w-full md:w-auto">
+                <button 
+                  onClick={() => setDestination('group')}
+                  disabled={userGroups.length === 0}
+                  className={`flex-1 md:px-6 py-2 rounded-md font-bold text-sm transition-colors ${destination === 'group' ? 'bg-surface shadow text-primary' : 'text-on-surface-variant hover:text-on-surface'}`}
                 >
-                  <div className="flex items-center gap-4 mb-6">
-                    <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm ${
-                      isFilled
-                        ? 'bg-primary text-white'
-                        : 'bg-surface-variant text-on-surface-variant'
-                    }`}>
+                  <span className="material-symbols-outlined align-middle mr-1 text-[18px]">group</span>
+                  Groupe
+                </button>
+                <button 
+                  onClick={() => setDestination('solo')}
+                  className={`flex-1 md:px-6 py-2 rounded-md font-bold text-sm transition-colors ${destination === 'solo' ? 'bg-surface shadow text-tertiary' : 'text-on-surface-variant hover:text-on-surface'}`}
+                >
+                  <span className="material-symbols-outlined align-middle mr-1 text-[18px]">person</span>
+                  Solo Sanctum
+                </button>
+             </div>
+          </div>
+          
+          {/* Group Selector Dropdown */}
+          {destination === 'group' && userGroups.length > 0 && (
+             <div className="bg-surface-container-lowest p-6 rounded-2xl border border-outline-variant/30 animate-fade-in">
+                <label className="block text-sm font-bold text-on-surface mb-2">Sélectionnez le groupe</label>
+                <select 
+                   value={selectedGroupId}
+                   onChange={(e) => setSelectedGroupId(e.target.value)}
+                   className="w-full bg-surface-container-highest border-none rounded-xl p-4 text-on-surface focus:ring-2 focus:ring-primary/20 outline-none"
+                >
+                   {userGroups.map(g => (
+                      <option key={g.id} value={g.id}>{g.name}</option>
+                   ))}
+                </select>
+             </div>
+          )}
+
+          {/* Dynamic Words Form */}
+          <div className="space-y-6 relative">
+            <div className={`absolute top-4 left-4 h-[calc(100%-80px)] w-0.5 bg-outline-variant/30 rounded-full hidden md:block`} />
+            
+            {words.map((word, index) => (
+              <div key={index} className="relative bg-surface-container-low p-6 md:p-8 rounded-3xl border border-outline-variant/20 group">
+                {/* Visual Connector inside the card */}
+                <div className="absolute top-1/2 -left-4 w-4 h-0.5 bg-outline-variant/30 hidden md:block" />
+                <div className="absolute top-1/2 -left-5 w-2 h-2 rounded-full bg-primary hidden md:block" />
+
+                <div className="flex justify-between items-center mb-6">
+                  <div className="flex items-center space-x-3">
+                    <div className="w-8 h-8 rounded-full bg-primary-container text-primary font-bold flex items-center justify-center text-sm">
                       {index + 1}
                     </div>
-                    <h3 className="font-headline font-bold text-xl text-on-surface flex-1">
-                      Mot {index + 1}
-                    </h3>
-                    {words.length > 1 && (
-                      <button
-                        onClick={() => removeRow(index)}
-                        className="w-8 h-8 rounded-full flex items-center justify-center text-outline-variant hover:text-error hover:bg-error-container/10 transition-colors"
-                        title="Supprimer"
-                      >
-                        <span className="material-symbols-outlined text-lg">close</span>
-                      </button>
-                    )}
-                    {isFilled && (
-                      <span className="material-symbols-outlined text-primary filled text-sm">check_circle</span>
-                    )}
+                    <span className="font-headline font-bold text-on-surface">Mot #{index + 1}</span>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                    <div className="space-y-2">
-                      <label className="text-xs font-semibold text-secondary uppercase tracking-widest px-1">
-                        Mot en Arabe
-                      </label>
-                      <input
-                        type="text"
-                        dir="rtl"
-                        value={word.arabic}
-                        onChange={(e) => updateWord(index, 'arabic', e.target.value)}
-                        className="w-full bg-surface-container-highest border-none rounded-lg p-4 text-xl font-medium focus:bg-surface-container-lowest focus:ring-2 focus:ring-primary/20 transition-all outline-none"
-                        placeholder="أدخل الكلمة هنا"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-xs font-semibold text-secondary uppercase tracking-widest px-1">
-                        Signification
-                      </label>
-                      <input
-                        type="text"
-                        value={word.meaning}
-                        onChange={(e) => updateWord(index, 'meaning', e.target.value)}
-                        className="w-full bg-surface-container-highest border-none rounded-lg p-4 text-xl font-medium focus:bg-surface-container-lowest focus:ring-2 focus:ring-primary/20 transition-all outline-none"
-                        placeholder="Entrez la signification"
-                      />
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </section>
-
-          {/* Add Another Word */}
-          <div className="mt-6 flex justify-center">
-            <button
-              onClick={addRow}
-              className="flex items-center gap-2 px-6 py-3 rounded-xl bg-surface-container-low text-primary font-semibold hover:bg-surface-container-high transition-colors"
-            >
-              <span className="material-symbols-outlined">add_circle</span>
-              Ajouter un autre mot
-            </button>
-          </div>
-
-          {/* Validation Error */}
-          {showError && (
-            <div className="mt-8 flex items-center gap-3 text-error p-4 bg-error-container/10 rounded-xl">
-              <span className="material-symbols-outlined text-xl">error</span>
-              <p className="font-medium text-sm">
-                Veuillez remplir au moins un mot avant de soumettre.
-              </p>
-            </div>
-          )}
-
-          {/* Success */}
-          {showSuccess && (
-            <div className="mt-8 flex items-center gap-3 text-success p-4 bg-primary-container/30 rounded-xl">
-              <span className="material-symbols-outlined text-xl filled">check_circle</span>
-              <p className="font-medium text-sm">Mots ajoutés avec succès !</p>
-            </div>
-          )}
-
-          {/* Submit Button */}
-          <div className="mt-12 flex justify-center">
-            <button
-              onClick={handleSubmit}
-              className="group relative px-12 py-5 rounded-xl primary-gradient text-white font-bold text-lg shadow-lg hover:translate-y-[-2px] transition-all active:scale-95 overflow-hidden"
-            >
-              <span className="relative z-10 flex items-center gap-3">
-                Ajouter au Lexique
-                <span className="material-symbols-outlined">auto_stories</span>
-              </span>
-            </button>
-          </div>
-        </>
-      )}
-
-      {/* ── My Recent Words History ── */}
-      <section className="mt-20">
-        <div className="flex items-center justify-between mb-8">
-          <h3 className="text-2xl font-black text-on-surface tracking-tight font-headline">
-            Mes Mots Récents
-          </h3>
-          <span className="text-on-surface-variant text-sm font-medium">
-            {totalMyWords} mots au total
-          </span>
-        </div>
-
-        <div className="bg-surface-container-low rounded-[2rem] p-4 md:p-8">
-          <div className="space-y-10 max-h-[500px] overflow-y-auto no-scrollbar pr-4">
-            {sortedMyDates.map((date, idx) => (
-              <div key={date} className="relative pl-12 border-l border-outline-variant/30">
-                <div className={`absolute -left-2 top-0 w-4 h-4 rounded-full ring-8 ring-surface-container-low ${
-                  idx === 0 ? 'bg-primary' : 'bg-outline-variant'
-                }`} />
-                <h4 className="text-sm font-black uppercase tracking-[0.2em] text-outline mb-4">
-                  {date === today ? "Aujourd'hui" : formatDateFr(date)}
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {myPastWords[date].map((word) => (
-                    <div
-                      key={word.id}
-                      className="bg-surface-container-lowest p-5 rounded-2xl group hover:bg-primary transition-colors duration-300"
+                  {words.length > 1 && (
+                    <button
+                      onClick={() => removeRow(index)}
+                      className="text-on-surface-variant hover:text-error transition-colors p-2"
+                      title="Supprimer"
                     >
-                      <p className="text-2xl font-bold text-primary group-hover:text-on-primary mb-1" dir="rtl">
-                        {word.arabic_word}
-                      </p>
-                      <p className="text-on-surface font-medium group-hover:text-on-primary text-sm">
-                        {word.meaning}
-                      </p>
-                    </div>
-                  ))}
+                      <span className="material-symbols-outlined">delete</span>
+                    </button>
+                  )}
                 </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+                  <div>
+                    <label className="block text-sm font-medium text-on-surface-variant mb-2">
+                      Mot en Arabe <span className="text-error">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      dir="rtl"
+                      value={word.arabic}
+                      onChange={(e) => updateWord(index, 'arabic', e.target.value)}
+                      className="w-full bg-surface-container-highest border-none rounded-xl p-4 text-2xl font-bold font-arabic focus:ring-2 focus:ring-primary/20 transition-all outline-none"
+                      placeholder="كتاب"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-on-surface-variant mb-2">
+                      Sens / Traduction <span className="text-error">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={word.meaning}
+                      onChange={(e) => updateWord(index, 'meaning', e.target.value)}
+                      className="w-full bg-surface-container-highest border-none rounded-xl p-4 focus:ring-2 focus:ring-primary/20 transition-all outline-none"
+                      placeholder="Livre"
+                    />
+                  </div>
+                </div>
+
+                {/* Enrichment Fields */}
+                <div className="p-4 bg-surface-container-lowest rounded-2xl border border-outline-variant/30">
+                   <p className="text-xs font-bold uppercase tracking-wider text-outline mb-4">Enrichissement (Optionnel)</p>
+                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                     <div>
+                       <label className="block text-sm text-on-surface-variant mb-1">
+                         Racine (3 lettres)
+                       </label>
+                       <input
+                         type="text"
+                         dir="rtl"
+                         value={word.root}
+                         onChange={(e) => updateWord(index, 'root', e.target.value)}
+                         className="w-full bg-surface-container border-none rounded-lg p-3 text-lg font-arabic focus:ring-2 focus:ring-tertiary/30 outline-none"
+                         placeholder="ك ت ب"
+                       />
+                     </div>
+                     <div>
+                       <label className="block text-sm text-on-surface-variant mb-1">
+                         Contexte Coranique (Ayah)
+                       </label>
+                       <textarea
+                         dir="rtl"
+                         value={word.ayah}
+                         onChange={(e) => updateWord(index, 'ayah', e.target.value)}
+                         className="w-full bg-surface-container border-none rounded-lg p-3 text-lg font-arabic focus:ring-2 focus:ring-tertiary/30 outline-none resize-none h-[52px]"
+                         placeholder="ذَٰلِكَ الْكِتَابُ لَا رَيْبَ ۛ فِيهِ"
+                       />
+                     </div>
+                   </div>
+                </div>
+
               </div>
             ))}
-
-            {sortedMyDates.length === 0 && (
-              <div className="text-center py-12 text-on-surface-variant">
-                <span className="material-symbols-outlined text-4xl mb-2 block">history</span>
-                <p>Vous n&apos;avez pas encore ajouté de mots.</p>
-              </div>
-            )}
           </div>
+
+          <div className="flex flex-col md:flex-row items-center gap-4 pt-4">
+            <button
+              onClick={addRow}
+              className="w-full md:w-auto bg-surface-container-high text-on-surface px-8 py-4 rounded-xl font-bold flex items-center justify-center space-x-2 hover:bg-surface-container-highest transition-colors border border-outline-variant/30"
+            >
+              <span className="material-symbols-outlined">add</span>
+              <span>Ajouter une ligne</span>
+            </button>
+            
+            <button
+              onClick={handleSubmit}
+              disabled={isSubmitting}
+              className="w-full primary-gradient text-on-primary px-10 py-4 rounded-xl font-bold flex items-center justify-center space-x-2 hover:shadow-lg hover:shadow-primary/25 transition-all outline-none focus:ring-4 focus:ring-primary/20 disabled:opacity-50"
+            >
+              {isSubmitting ? (
+                <span className="material-symbols-outlined animate-spin">refresh</span>
+              ) : (
+                <>
+                  <span className="material-symbols-outlined">cloud_upload</span>
+                  <span>Enregistrer ({filledCount} mots)</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {showError && (
+            <div className="p-4 bg-error-container text-on-error-container rounded-xl font-medium animate-fade-in">
+              {showError}
+            </div>
+          )}
+
+          {showSuccess && (
+            <div className="p-4 bg-primary-container text-on-primary-container rounded-xl font-bold flex items-center space-x-2 animate-fade-in shadow-lg border border-primary/20">
+              <span className="material-symbols-outlined text-primary">check_circle</span>
+              <span>Vos mots ont été scellés dans la base de données.</span>
+            </div>
+          )}
         </div>
-      </section>
+
+        {/* Sidebar Info */}
+        <aside className="lg:col-span-4 space-y-6">
+          <div className="bg-surface-container-lowest p-8 rounded-3xl sticky top-8 border border-outline-variant/30 shadow-sm">
+            <h3 className="font-headline font-bold text-xl text-on-surface mb-2">Lexique Personnel</h3>
+            <p className="text-on-surface-variant text-sm mb-8">
+              Enrichissez chaque mot en incluant sa racine de 3 lettres et un verset du Coran pour comprendre sa profondeur.
+            </p>
+            
+            <div className="grid grid-cols-2 gap-4">
+              <div className="bg-surface-container p-4 rounded-2xl">
+                <div className="text-3xl font-black text-tertiary mb-1 font-headline">{soloCount}</div>
+                <div className="text-xs font-bold text-on-surface-variant uppercase tracking-wider">Mots Solo</div>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }

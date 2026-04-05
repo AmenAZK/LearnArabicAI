@@ -1,456 +1,248 @@
 'use client';
 
-import { useState, useMemo } from 'react';
-import { MOCK_WORDS, MOCK_USERS } from '@/lib/mock-data';
+import { useState, useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { Word, QuizResult } from '@/lib/types';
+import { getDueRevisionDeck, getDailyGroupQuiz, updateWordStats, getUserGroups } from '@/lib/data-services';
+import { Group } from '@/lib/types';
+import Link from 'next/link';
+import { useSearchParams, useRouter } from 'next/navigation';
 
 type QuizState = 'setup' | 'active' | 'results';
-type WordSource = 'all' | 'mine' | string; // string = specific user ID
+type QuizMode = 'flashback' | 'daily';
 
 export default function QuizPage() {
   const { user } = useAuth();
+  const searchParams = useSearchParams();
+  const router = useRouter();
+
   const [quizState, setQuizState] = useState<QuizState>('setup');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [wordSource, setWordSource] = useState<WordSource>('all');
-  const [quizWords, setQuizWords] = useState<Word[]>([]);
+  const [mode, setMode] = useState<QuizMode>(searchParams.get('mode') === 'spaced' ? 'flashback' : 'daily');
+  
+  const [quizWords, setQuizWords] = useState<any[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [userAnswer, setUserAnswer] = useState('');
-  const [answers, setAnswers] = useState<{ word: Word; answer: string; correct: boolean }[]>([]);
-  const [showFeedback, setShowFeedback] = useState(false);
-  const [isCorrect, setIsCorrect] = useState(false);
+  const [isFlipped, setIsFlipped] = useState(false);
+  
+  const [loading, setLoading] = useState(false);
+  const [primaryGroup, setPrimaryGroup] = useState<Group | null>(null);
 
-  const allWords = MOCK_WORDS;
+  // Stats
+  const [correctCount, setCorrectCount] = useState(0);
+  const [incorrectCount, setIncorrectCount] = useState(0);
 
-  // Count of words per source
-  const myWordsCount = allWords.filter(w => w.user_id === user?.id).length;
+  useEffect(() => {
+    if (user) loadContext();
+  }, [user]);
 
-  const startQuiz = () => {
-    // Filter words by source
-    let filtered = allWords;
-    if (wordSource === 'mine') {
-      filtered = allWords.filter(w => w.user_id === user?.id);
-    } else if (wordSource !== 'all') {
-      filtered = allWords.filter(w => w.user_id === wordSource);
-    }
-    // Filter by date range
-    if (startDate && endDate) {
-      filtered = filtered.filter(w => w.date_added >= startDate && w.date_added <= endDate);
-    }
-    if (filtered.length === 0) {
-      filtered = allWords;
-    }
-    // Shuffle
-    const shuffled = [...filtered].sort(() => Math.random() - 0.5).slice(0, 10);
-    setQuizWords(shuffled);
-    setCurrentIndex(0);
-    setAnswers([]);
-    setUserAnswer('');
-    setShowFeedback(false);
-    setQuizState('active');
-  };
+  async function loadContext() {
+     const groups = await getUserGroups(user!.id);
+     if (groups.length > 0) setPrimaryGroup(groups[0]);
+  }
 
-  const currentWord = quizWords[currentIndex];
-  const progress = quizWords.length > 0 ? ((currentIndex) / quizWords.length) * 100 : 0;
-
-  const checkAnswer = () => {
-    if (!currentWord || !userAnswer.trim()) return;
-
-    const correct = userAnswer.trim().toLowerCase() === currentWord.meaning.toLowerCase() ||
-      currentWord.meaning.toLowerCase().includes(userAnswer.trim().toLowerCase());
-
-    setIsCorrect(correct);
-    setShowFeedback(true);
-    setAnswers(prev => [...prev, { word: currentWord, answer: userAnswer, correct }]);
-
-    setTimeout(() => {
-      setShowFeedback(false);
-      setUserAnswer('');
-      if (currentIndex < quizWords.length - 1) {
-        setCurrentIndex(prev => prev + 1);
-      } else {
-        setQuizState('results');
-      }
-    }, 1500);
-  };
-
-  const results: QuizResult | null = useMemo(() => {
-    if (quizState !== 'results') return null;
-    const correct = answers.filter(a => a.correct).length;
-    return {
-      totalQuestions: answers.length,
-      correctAnswers: correct,
-      score: Math.round((correct / answers.length) * 100),
-      missedWords: answers.filter(a => !a.correct).map(a => ({
-        word: a.word,
-        userAnswer: a.answer,
-        isCorrect: false,
-      })),
-    };
-  }, [quizState, answers]);
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !showFeedback) {
-      checkAnswer();
+  const startQuiz = async () => {
+    setLoading(true);
+    try {
+       if (mode === 'daily') {
+          if (!primaryGroup) throw new Error("Vous n'avez pas de groupe pour un quiz quotidien.");
+          const words = await getDailyGroupQuiz(primaryGroup.id);
+          setQuizWords(words);
+       } else {
+          const words = await getDueRevisionDeck(user!.id, 20); // up to 20 words
+          setQuizWords(words);
+       }
+       setQuizState('active');
+       setCurrentIndex(0);
+       setCorrectCount(0);
+       setIncorrectCount(0);
+       setIsFlipped(false);
+    } catch (err: any) {
+       alert(err.message);
+    } finally {
+       setLoading(false);
     }
   };
 
-  return (
-    <div className="animate-fade-in max-w-5xl mx-auto">
-      {/* ── SETUP STATE ── */}
-      {quizState === 'setup' && (
-        <>
-          <section className="mb-16">
-            <div className="flex flex-col md:flex-row md:items-end justify-between gap-8">
-              <div className="max-w-xl">
-                <h1 className="font-headline text-5xl font-extrabold text-on-surface tracking-tight mb-4">
-                  Maîtrise Quotidienne
-                </h1>
-                <p className="text-on-surface-variant text-lg leading-relaxed">
-                  Sélectionnez votre période de révision pour générer une session concentrée à partir de votre vocabulaire récent.
-                </p>
-              </div>
+  const handleAnswer = async (isCorrect: boolean) => {
+    const currentWord = quizWords[currentIndex];
+    
+    // Update Stats in DB silently
+    updateWordStats(user!.id, currentWord.id, isCorrect).catch(console.error);
 
-              {/* Date Range Picker */}
-              <div className="bg-surface-container-low p-6 rounded-xl flex flex-col gap-4 min-w-[320px]">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold uppercase tracking-widest text-secondary">
-                    Période de Révision
-                  </span>
-                  <span className="material-symbols-outlined text-primary">calendar_today</span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <div className="flex-1">
-                    <p className="text-[10px] font-bold text-on-surface-variant uppercase mb-1">Date Début</p>
-                    <input
-                      type="date"
-                      value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
-                      className="w-full bg-surface-container-lowest p-3 rounded-lg ghost-border text-on-surface outline-none focus:ring-2 focus:ring-primary/20 border-none"
-                    />
-                  </div>
-                  <span className="material-symbols-outlined text-outline-variant mt-4">arrow_forward</span>
-                  <div className="flex-1">
-                    <p className="text-[10px] font-bold text-on-surface-variant uppercase mb-1">Date Fin</p>
-                    <input
-                      type="date"
-                      value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
-                      className="w-full bg-surface-container-lowest p-3 rounded-lg ghost-border text-on-surface outline-none focus:ring-2 focus:ring-primary/20 border-none"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
+    if (isCorrect) setCorrectCount(c => c + 1);
+    else setIncorrectCount(c => c + 1);
 
-          {/* Word Source Filter */}
-          <section className="mb-12">
-            <h3 className="font-headline font-bold text-lg text-on-surface mb-4">Source des Mots</h3>
-            <div className="flex flex-wrap gap-3">
-              <button
-                onClick={() => setWordSource('all')}
-                className={`px-5 py-3 rounded-xl font-semibold text-sm transition-all ${
-                  wordSource === 'all'
-                    ? 'primary-gradient text-on-primary shadow-lg'
-                    : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container-high'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <span className="material-symbols-outlined text-base">group</span>
-                  Tous les mots ({allWords.length})
-                </span>
-              </button>
-              <button
-                onClick={() => setWordSource('mine')}
-                className={`px-5 py-3 rounded-xl font-semibold text-sm transition-all ${
-                  wordSource === 'mine'
-                    ? 'primary-gradient text-on-primary shadow-lg'
-                    : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container-high'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <span className="material-symbols-outlined text-base">person</span>
-                  Mes mots ({myWordsCount})
-                </span>
-              </button>
-              {MOCK_USERS.filter(u => u.id !== user?.id).slice(0, 4).map(u => {
-                const count = allWords.filter(w => w.user_id === u.id).length;
-                if (count === 0) return null;
-                return (
-                  <button
-                    key={u.id}
-                    onClick={() => setWordSource(u.id)}
-                    className={`px-5 py-3 rounded-xl font-semibold text-sm transition-all ${
-                      wordSource === u.id
-                        ? 'primary-gradient text-on-primary shadow-lg'
-                        : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container-high'
-                    }`}
-                  >
-                    {u.name} ({count})
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+    if (currentIndex + 1 < quizWords.length) {
+       setCurrentIndex(c => c + 1);
+       setIsFlipped(false);
+    } else {
+       setQuizState('results');
+    }
+  };
 
-          {/* Start Button */}
-          <div className="text-center">
-            <button
-              onClick={startQuiz}
-              className="primary-gradient text-on-primary font-bold py-5 px-16 rounded-xl text-lg shadow-lg hover:shadow-xl transition-all duration-300 inline-flex items-center gap-3"
-            >
-              Commencer le Quiz
-              <span className="material-symbols-outlined">play_arrow</span>
-            </button>
-            <p className="text-on-surface-variant text-sm mt-4">
-              {wordSource === 'all' ? `${allWords.length} mots disponibles` : wordSource === 'mine' ? `${myWordsCount} de vos mots` : `Mots de ${MOCK_USERS.find(u => u.id === wordSource)?.name}`}
-              {startDate && endDate && ` • Filtré par dates`}
-            </p>
+  if (quizState === 'setup') {
+    return (
+      <div className="animate-fade-in max-w-2xl mx-auto pt-10">
+        <h1 className="font-headline font-extrabold text-5xl text-on-surface tracking-tighter mb-4 text-center">
+          L'arène d'apprentissage
+        </h1>
+        <p className="text-on-surface-variant text-lg text-center mb-12">
+          Choisissez votre mode de révision. L'algorithme déterminera ce que vous devez revoir.
+        </p>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-12">
+          <button
+            onClick={() => setMode('daily')}
+            className={`p-8 rounded-3xl text-left transition-all border-2 ${mode === 'daily' ? 'bg-primary-container border-primary text-on-primary-container shadow-lg' : 'bg-surface-container-lowest border-outline-variant/30 text-on-surface hover:border-primary/50'}`}
+          >
+            <span className="material-symbols-outlined text-4xl mb-4 text-primary">today</span>
+            <h3 className="font-headline font-bold text-2xl mb-2">Check-in Quotidien</h3>
+            <p className="opacity-80 text-sm">Révisez uniquement les mots partagés par le groupe aujourd'hui.</p>
+          </button>
+          
+          <button
+            onClick={() => setMode('flashback')}
+            className={`p-8 rounded-3xl text-left transition-all border-2 ${mode === 'flashback' ? 'bg-tertiary-container border-tertiary text-on-tertiary-container shadow-lg' : 'bg-surface-container-lowest border-outline-variant/30 text-on-surface hover:border-tertiary/50'}`}
+          >
+            <span className="material-symbols-outlined text-4xl mb-4 text-tertiary">history</span>
+            <h3 className="font-headline font-bold text-2xl mb-2">Flashback Spacé</h3>
+            <p className="opacity-80 text-sm">L'algorithme de répétition espacée cible vos mots les plus fragiles.</p>
+          </button>
+        </div>
+
+        <button
+          onClick={startQuiz}
+          disabled={loading}
+          className="w-full primary-gradient text-on-primary py-5 rounded-2xl font-bold text-xl hover:shadow-primary/30 hover:shadow-xl transition-all disabled:opacity-50"
+        >
+          {loading ? 'Chargement des mémoires...' : 'Débuter la session'}
+        </button>
+      </div>
+    );
+  }
+
+  if (quizState === 'active' && quizWords.length === 0) {
+     return (
+       <div className="animate-fade-in max-w-xl mx-auto pt-20 text-center">
+         <span className="material-symbols-outlined text-6xl text-outline mb-4">task_alt</span>
+         <h2 className="font-headline font-bold text-3xl mb-4">Aucun mot à réviser</h2>
+         <p className="text-on-surface-variant mb-8">
+            {mode === 'daily' ? "Le groupe n'a pas encore ajouté de mots aujourd'hui." : "Vous êtes parfaitement à jour dans vos révisions espacées !"}
+         </p>
+         <button onClick={() => setQuizState('setup')} className="bg-surface-container-highest px-8 py-3 rounded-full font-bold">Retour</button>
+       </div>
+     );
+  }
+
+  if (quizState === 'active') {
+    const currentWord = quizWords[currentIndex];
+    const progress = ((currentIndex) / quizWords.length) * 100;
+
+    return (
+      <div className="animate-fade-in max-w-4xl mx-auto flex flex-col items-center">
+        {/* Progress Bar */}
+        <div className="w-full max-w-2xl mb-12">
+          <div className="flex justify-between text-sm font-bold text-on-surface-variant mb-2">
+            <span className="uppercase tracking-widest">{mode === 'daily' ? 'Check-in' : 'Flashback'}</span>
+            <span>{currentIndex + 1} / {quizWords.length}</span>
           </div>
-
-          {/* Previous Results Preview */}
-          <section className="mt-24 pt-16 bg-surface-container-low/30 rounded-[48px] p-8 md:p-16">
-            <div className="max-w-3xl mx-auto text-center">
-              <div className="inline-block p-4 rounded-full bg-secondary-container mb-6">
-                <span className="material-symbols-outlined text-4xl text-on-secondary-container filled">
-                  award_star
-                </span>
-              </div>
-              <h2 className="font-headline text-4xl font-extrabold text-on-surface mb-2">
-                Prêt à Tester vos Connaissances ?
-              </h2>
-              <p className="text-on-surface-variant font-medium">
-                Sélectionnez une période et lancez un quiz pour réviser votre vocabulaire.
-              </p>
-            </div>
-          </section>
-        </>
-      )}
-
-      {/* ── ACTIVE QUIZ STATE ── */}
-      {quizState === 'active' && currentWord && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
-          {/* Quiz Card */}
-          <div className="lg:col-span-8 bg-surface-container-low rounded-3xl p-1 md:p-2">
-            <div className="bg-surface-container-lowest rounded-[22px] p-8 md:p-12 shadow-sm">
-              {/* Progress */}
-              <div className="mb-12">
-                <div className="flex justify-between items-center mb-4">
-                  <span className="text-sm font-semibold text-secondary uppercase tracking-widest">
-                    Question {currentIndex + 1} sur {quizWords.length}
-                  </span>
-                  <span className="text-primary font-bold">
-                    {Math.round(progress)}% Complété
-                  </span>
-                </div>
-                <div className="w-full h-3 bg-surface-container-high rounded-full overflow-hidden">
-                  <div
-                    className="h-full primary-gradient rounded-full transition-all duration-500"
-                    style={{ width: `${progress}%` }}
-                  />
-                </div>
-              </div>
-
-              {/* Question */}
-              <div className="text-center py-8">
-                <p className="text-sm font-medium text-tertiary mb-6 uppercase tracking-[0.2em]">
-                  Traduisez ce mot
-                </p>
-                <h2
-                  className="font-headline text-7xl font-bold text-on-surface mb-12 leading-none"
-                  dir="rtl"
-                >
-                  {currentWord.arabic_word}
-                </h2>
-
-                <div className="max-w-md mx-auto space-y-6">
-                  <input
-                    type="text"
-                    value={userAnswer}
-                    onChange={(e) => setUserAnswer(e.target.value)}
-                    onKeyDown={handleKeyDown}
-                    disabled={showFeedback}
-                    className={`w-full bg-surface-container-highest border-0 rounded-xl px-6 py-5 text-xl font-medium focus:ring-2 focus:ring-primary/20 focus:bg-surface-container-lowest transition-all duration-300 outline-none ${
-                      showFeedback ? (isCorrect ? 'ring-2 ring-green-500 bg-green-50' : 'ring-2 ring-error bg-error-container/10') : ''
-                    }`}
-                    placeholder="Entrez la signification..."
-                  />
-
-                  {showFeedback && (
-                    <div className={`flex items-center justify-center gap-2 p-3 rounded-xl ${
-                      isCorrect ? 'bg-primary-container text-on-primary-container' : 'bg-error-container/20 text-error'
-                    }`}>
-                      <span className="material-symbols-outlined filled">
-                        {isCorrect ? 'check_circle' : 'cancel'}
-                      </span>
-                      <span className="font-semibold">
-                        {isCorrect ? 'Correct !' : `Réponse: ${currentWord.meaning}`}
-                      </span>
-                    </div>
-                  )}
-
-                  {!showFeedback && (
-                    <button
-                      onClick={checkAnswer}
-                      disabled={!userAnswer.trim()}
-                      className="w-full primary-gradient text-on-primary font-bold py-5 rounded-xl text-lg shadow-lg hover:shadow-xl transition-all duration-300 flex items-center justify-center gap-2 group disabled:opacity-50"
-                    >
-                      <span>Vérifier la Réponse</span>
-                      <span className="material-symbols-outlined group-hover:translate-x-1 transition-transform">
-                        arrow_forward
-                      </span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Sidebar */}
-          <div className="lg:col-span-4 space-y-6">
-            <div className="bg-surface-container-low rounded-2xl p-6">
-              <h3 className="font-headline font-bold text-xl mb-4">Concentration du Jour</h3>
-              <div className="space-y-4">
-                <div className="flex items-start gap-4">
-                  <div className="w-10 h-10 rounded-full bg-primary-container flex items-center justify-center flex-shrink-0">
-                    <span className="material-symbols-outlined text-primary text-xl filled">psychology</span>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-on-surface">Espacement Précis</p>
-                    <p className="text-sm text-on-surface-variant leading-relaxed">
-                      Concentrez-vous sur les nuances des racines arabes.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-start gap-4">
-                  <div className="w-10 h-10 rounded-full bg-tertiary-container flex items-center justify-center flex-shrink-0">
-                    <span className="material-symbols-outlined text-tertiary-dim text-xl filled">timer</span>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-on-surface">Rythme de 3 Minutes</p>
-                    <p className="text-sm text-on-surface-variant leading-relaxed">
-                      Prenez votre temps pour chaque réponse.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Score Tracker */}
-            <div className="bg-surface-container-low rounded-2xl p-6">
-              <h3 className="font-headline font-bold text-lg mb-3">Score en Direct</h3>
-              <div className="flex items-baseline gap-1">
-                <span className="text-4xl font-black text-primary">
-                  {answers.filter(a => a.correct).length}
-                </span>
-                <span className="text-xl text-outline-variant">/{answers.length}</span>
-              </div>
-              <p className="text-sm text-on-surface-variant mt-1">réponses correctes</p>
-            </div>
+          <div className="h-2 bg-surface-container-highest rounded-full overflow-hidden">
+            <div 
+              className="h-full bg-primary transition-all duration-500 ease-out"
+              style={{ width: `${progress}%` }}
+            />
           </div>
         </div>
-      )}
 
-      {/* ── RESULTS STATE ── */}
-      {quizState === 'results' && results && (
-        <section className="bg-surface-container-low/30 rounded-[48px] p-8 md:p-16 animate-fade-in">
-          <div className="max-w-3xl mx-auto">
-            <div className="text-center mb-16">
-              <div className="inline-block p-4 rounded-full bg-secondary-container mb-6">
-                <span className="material-symbols-outlined text-4xl text-on-secondary-container filled">
-                  award_star
-                </span>
+        {/* Flashcard */}
+        <div 
+           onClick={() => !isFlipped && setIsFlipped(true)}
+           className={`w-full max-w-2xl bg-surface-container-lowest rounded-[40px] shadow-2xl border border-outline-variant/30 overflow-hidden relative cursor-pointer min-h-[400px] transition-all flex flex-col items-center justify-center p-12 ${isFlipped ? 'cursor-default' : 'hover:scale-[1.02]'}`}
+        >
+           {/* Top tags */}
+           {currentWord.root_word && (
+              <div className="absolute top-8 left-8 bg-tertiary-container text-tertiary px-4 py-1 rounded-full text-sm font-bold font-arabic">
+                 {currentWord.root_word}
               </div>
-              <h2 className="font-headline text-4xl font-extrabold text-on-surface mb-2">
-                Résultats de la Session
-              </h2>
-              <p className="text-on-surface-variant font-medium">
-                Session terminée
-              </p>
-            </div>
+           )}
 
-            {/* Score Cards */}
-            <div className="grid grid-cols-2 gap-8 mb-16">
-              <div className="text-center bg-surface-container-lowest rounded-2xl p-8 shadow-sm">
-                <p className="text-sm font-semibold uppercase tracking-widest text-secondary mb-2">
-                  Score Final
-                </p>
-                <p className="text-6xl font-black text-primary">
-                  {results.score}
-                  <span className="text-2xl text-outline-variant font-normal">/100</span>
-                </p>
+           {!isFlipped ? (
+              <div className="text-center animate-fade-in">
+                 <h2 className="text-7xl md:text-8xl font-arabic font-black text-on-surface mb-6 leading-tight">
+                    {currentWord.arabic_word}
+                 </h2>
+                 <p className="text-on-surface-variant font-medium flex items-center justify-center gap-2">
+                    <span className="material-symbols-outlined">touch_app</span>
+                    Taper pour retourner
+                 </p>
               </div>
-              <div className="text-center bg-surface-container-lowest rounded-2xl p-8 shadow-sm">
-                <p className="text-sm font-semibold uppercase tracking-widest text-secondary mb-2">
-                  Précision
-                </p>
-                <p className="text-6xl font-black text-tertiary">
-                  {results.correctAnswers}
-                  <span className="text-2xl text-outline-variant font-normal">/{results.totalQuestions}</span>
-                </p>
-              </div>
-            </div>
-
-            {/* Missed Words */}
-            {results.missedWords.length > 0 && (
-              <div>
-                <h3 className="font-headline font-bold text-xl mb-6 flex items-center gap-2">
-                  <span className="material-symbols-outlined text-error filled">error</span>
-                  Mots Manqués
-                </h3>
-                <div className="space-y-4">
-                  {results.missedWords.map((item, idx) => (
-                    <div key={idx} className="flex items-center justify-between p-6 bg-surface-container-lowest rounded-xl ghost-border">
-                      <div className="flex items-center gap-6">
-                        <span className="text-2xl font-bold font-headline" dir="rtl">
-                          {item.word.arabic_word}
-                        </span>
-                        <div>
-                          <p className="text-xs font-bold text-on-surface-variant uppercase mb-1">
-                            Votre Réponse
-                          </p>
-                          <p className="text-error font-medium">{item.userAnswer}</p>
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-xs font-bold text-on-surface-variant uppercase mb-1 text-primary">
-                          Bonne Réponse
-                        </p>
-                        <p className="font-bold text-primary">{item.word.meaning}</p>
-                      </div>
+           ) : (
+              <div className="text-center animate-fade-in w-full">
+                 <h2 className="text-6xl font-arabic font-bold text-on-surface mb-8 opacity-50">
+                    {currentWord.arabic_word}
+                 </h2>
+                 <p className="text-4xl md:text-5xl font-black text-primary font-headline mb-8">
+                    {currentWord.meaning}
+                 </p>
+                 
+                 {currentWord.ayah_context && (
+                    <div className="bg-surface-container p-6 rounded-2xl w-full border border-tertiary/20">
+                       <p className="text-xs uppercase tracking-widest text-tertiary font-bold mb-3">Contexte Coranique</p>
+                       <p className="text-2xl font-arabic leading-relaxed">
+                          {currentWord.ayah_context}
+                       </p>
                     </div>
-                  ))}
-                </div>
+                 )}
               </div>
-            )}
+           )}
+        </div>
 
-            {results.missedWords.length === 0 && (
-              <div className="text-center py-8">
-                <span className="material-symbols-outlined text-5xl text-primary filled block mb-4">emoji_events</span>
-                <p className="text-xl font-bold text-on-surface">Score parfait ! Bravo !</p>
-              </div>
-            )}
+        {/* Action Buttons (Only visible when flipped) */}
+        <div className={`flex gap-6 mt-12 transition-all ${isFlipped ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4 pointer-events-none'}`}>
+           <button 
+              onClick={() => handleAnswer(false)}
+              className="bg-error-container text-error px-10 py-5 rounded-2xl font-bold hover:shadow-lg transition-transform hover:-translate-y-1 flex items-center gap-2 text-lg"
+           >
+              <span className="material-symbols-outlined">close</span>
+              J'avais faux
+           </button>
+           <button 
+              onClick={() => handleAnswer(true)}
+              className="bg-primary text-on-primary px-10 py-5 rounded-2xl font-bold hover:shadow-primary/30 hover:shadow-lg transition-transform hover:-translate-y-1 flex items-center gap-2 text-lg"
+           >
+              <span className="material-symbols-outlined">check</span>
+              J'avais bon
+           </button>
+        </div>
+      </div>
+    );
+  }
 
-            {/* Retry Button */}
-            <div className="mt-12 text-center space-x-4">
-              <button
-                onClick={() => setQuizState('setup')}
-                className="bg-surface-container-high text-on-surface font-bold px-10 py-4 rounded-full hover:bg-surface-container-highest transition-colors"
-              >
-                Nouveau Quiz
-              </button>
-              <button
-                onClick={startQuiz}
-                className="primary-gradient text-on-primary font-bold px-10 py-4 rounded-full shadow-lg"
-              >
-                Reprendre la Session
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
+  // Results
+  const total = quizWords.length;
+  const percentage = Math.round((correctCount / total) * 100);
+
+  return (
+    <div className="animate-fade-in max-w-2xl mx-auto pt-10 text-center">
+      <div className="w-32 h-32 rounded-full border-8 border-primary flex items-center justify-center mx-auto mb-8 relative">
+        <span className="text-4xl font-headline font-black text-primary">{percentage}%</span>
+        {percentage === 100 && (
+          <span className="absolute -top-2 -right-2 text-4xl">👑</span>
+        )}
+      </div>
+
+      <h1 className="font-headline font-extrabold text-4xl text-on-surface mb-2">
+        {percentage >= 80 ? 'Excellente session !' : percentage >= 50 ? 'Bon effort !' : 'Continuez à pratiquer !'}
+      </h1>
+      <p className="text-on-surface-variant text-lg mb-12">
+        Mots mémorisés : {correctCount} sur {total}
+      </p>
+
+      <button
+        onClick={() => router.push('/dashboard')}
+        className="bg-surface-container-high text-on-surface px-8 py-4 rounded-xl font-bold mx-auto flex items-center space-x-2 hover:bg-surface-container-highest transition-colors"
+      >
+        <span className="material-symbols-outlined">home</span>
+        <span>Retour au Hub</span>
+      </button>
     </div>
   );
 }
