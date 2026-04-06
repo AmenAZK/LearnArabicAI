@@ -33,82 +33,65 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const checkSession = async () => {
+    let mounted = true;
+
+    const handleProfile = async (session: any) => {
       try {
-        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-        if (sessionError) throw sessionError;
-        
-        if (session?.user) {
-          const { data, error } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', session.user.id)
-            .single();
-            
-          if (error && error.code === 'PGRST116') {
-             const fallbackProfile = {
-               id: session.user.id,
-               name: session.user.user_metadata?.name || session.user.email?.split('@')[0] || 'Utilisateur',
-               email: session.user.email,
-             };
-             await supabase.from('profiles').insert(fallbackProfile);
-             setUser(fallbackProfile as any);
-          } else {
-             setUser(data);
-          }
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', session.user.id)
+          .single();
+
+        if (error && error.code === 'PGRST116') {
+           const fallbackProfile = {
+             id: session.user.id,
+             name: session.user.user_metadata?.name || session.user.email?.split('@')[0] || 'Utilisateur',
+             email: session.user.email,
+           };
+           await supabase.from('profiles').insert(fallbackProfile);
+           if (mounted) setUser(fallbackProfile as any);
+        } else if (data && mounted) {
+           setUser(data);
         }
       } catch (err) {
-        console.error("Session check failed (destroying stale token):", err);
-        await supabase.auth.signOut().catch(() => {}); // Force clear stale cookies
-        setUser(null);
+        console.error("Erreur lors de la récupération du profil", err);
       } finally {
-        setLoading(false);
+        if (mounted) setLoading(false);
       }
     };
 
-    checkSession();
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (event === 'PASSWORD_RECOVERY') {
-        return;
-      }
-      if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
-        setLoading(true); // Prevent layout from kicking us out while we fetch
-      }
-      
-      try {
-        if (session?.user) {
-          const { data, error } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', session.user.id)
-            .single();
-            
-          if (error && error.code === 'PGRST116') {
-             // Missing profile row (PGRST116 means no rows returned) - create it manually as fallback
-             const fallbackProfile = {
-               id: session.user.id,
-               name: session.user.user_metadata?.name || session.user.email?.split('@')[0] || 'Utilisateur',
-               email: session.user.email,
-             };
-             await supabase.from('profiles').insert(fallbackProfile);
-             setUser(fallbackProfile as any);
-          } else {
-             setUser(data);
-          }
-        } else {
-          setUser(null);
-        }
-      } catch (err) {
-        console.error("Auth state change error (destroying stale token):", err);
-        await supabase.auth.signOut().catch(() => {});
-        setUser(null);
-      } finally {
-        setLoading(false);
+    // 1. Check initial session
+    supabase.auth.getSession().then(({ data: { session }, error }) => {
+      if (error) {
+         console.error("Session error", error);
+         if (mounted) setLoading(false);
+      } else if (session) {
+         handleProfile(session);
+      } else {
+         if (mounted) {
+           setUser(null);
+           setLoading(false);
+         }
       }
     });
 
-    return () => subscription.unsubscribe();
+    // 2. Listen for auth changes (Login, Logout)
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (event === 'SIGNED_OUT') {
+         if (mounted) {
+           setUser(null);
+           setLoading(false);
+         }
+      } else if (event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'TOKEN_REFRESHED') {
+         if (session) await handleProfile(session);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
   }, [isDemo]);
 
   const login = async (email: string, password: string): Promise<{ error?: string }> => {
